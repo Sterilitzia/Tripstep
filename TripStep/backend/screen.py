@@ -26,6 +26,7 @@ MODEL_SIDE = 1600     # longest side of the marked-up image sent to the model
 MIN_SCORE = 0.5
 STATUS_BAR = 0.11  # status bar height as a fraction of the screen WIDTH (~130 px on a 1206 px wide phone)
 MAX_BOXES = 120
+DET_SIDE = int(os.getenv('TRIPSTEP_OCR_DET_SIDE', '736'))  # text finding on strips scaled to this many px (0: full size)
 ACTIONS = ('tap', 'scroll_down', 'scroll_up', 'type', 'wait', 'back', 'done', 'none')
 
 _HAN = re.compile(r'[一-鿿]')
@@ -33,6 +34,7 @@ _engine = None
 _engine_lock = threading.Lock()
 _CACHE = OrderedDict()  # image hash → OCR boxes
 _CACHE_LOCK = threading.Lock()
+_OCR_LOCK = threading.Lock()  # one screenshot read at a time: two at once would not fit in 512 MB
 
 
 def ocr_engine():
@@ -45,7 +47,10 @@ def ocr_engine():
             # TRIPSTEP_OCR_THREADS on small hosts (Render's free plan has a tenth of a CPU, so more threads only add memory)
             threads = int(os.getenv('TRIPSTEP_OCR_THREADS') or 0) or max(2, min(8, (os.cpu_count() or 4) // 2))
             _engine = RapidOCR(params={'Global.log_level': 'warning', 'Global.use_cls': False,
-                                       'EngineConfig.onnxruntime.intra_op_num_threads': threads})
+                                       'EngineConfig.onnxruntime.intra_op_num_threads': threads,
+                                       # find text on a strip scaled to 736 px (~30% less CPU, same text read); the text
+                                       # itself is still read from the full-size strip
+                                       **({'Det.limit_type': 'max', 'Det.limit_side_len': DET_SIDE} if DET_SIDE else {})})
         return _engine
 
 
@@ -138,7 +143,11 @@ def cached_text(img, key):
         if key in _CACHE:
             _CACHE.move_to_end(key)
             return _CACHE[key]
-    rows = read_text(img)
+    with _OCR_LOCK:
+        with _CACHE_LOCK:
+            if key in _CACHE:  # read by a request that held the lock before us (/prepare ran ahead)
+                return _CACHE[key]
+        rows = read_text(img)
     with _CACHE_LOCK:
         _CACHE[key] = rows
         while len(_CACHE) > 32:
@@ -320,6 +329,23 @@ class ScreenInput(BaseModel):
     goal: str = Field(default='', max_length=200)
     done: list[str] = Field(default_factory=list, max_length=20)
     lang: str = Field(default='en', max_length=5)
+
+
+class PrepareInput(BaseModel):
+    image: str = Field(max_length=8_100_000)
+
+
+@router.post('/prepare')
+def prepare_screen(data: PrepareInput):
+    """Read the text of a screenshot that will be asked about soon (the next ones of a batch), so its turn starts with the
+    text already found. Only the OCR, no model call; results go to the same cache as the full request."""
+    img, key = decode(data.image) if data.image.startswith(('data:image/png;base64,', 'data:image/jpeg;base64,', 'data:image/webp;base64,')) else (None, None)
+    if img is None:
+        raise HTTPException(422, 'Invalid or too large image / 图片无效或过大')
+    try:
+        return {'lines': len(cached_text(img, key))}
+    except Exception:
+        raise HTTPException(502, 'Text recognition failed / 文字识别失败')
 
 
 @router.post('')

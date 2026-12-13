@@ -325,21 +325,26 @@ export default {name:'TravelChat',components:{ShotFrame,TicketNotice,TicketQuest
  function shrinkShot(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onerror=reject;reader.onload=()=>{const url=reader.result;if(file.size<1500000)return resolve(url);const img=new Image();img.onload=()=>{const s=Math.min(1,1290/img.width),c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);resolve(c.toDataURL('image/jpeg',0.9))};img.onerror=()=>resolve(url);img.src=url};reader.readAsDataURL(file)})}
  function shotOk(file){return file.size<=6000000&&['image/jpeg','image/png','image/webp'].includes(file.type)}
  function noteDone(){const prev=[...messages.value].reverse().find(m=>m.shot);if(screenGoal.value&&prev?.shot.step&&prev.shot.goal===screenGoal.value)screenDone.value=[...screenDone.value,prev.shot.step.en].slice(-10)}
- // Several screenshots at once: read them in the order picked with one goal, then list every step (no goal yet: ask for it on the first screen, the rest wait in screenQueue)
+ // Several screenshots at once: read them in the order picked with one goal, then list every step (no goal yet: ask for it on the first screen, the rest wait in screenQueue).
+ // The server reads the text of the waiting screens ahead (/api/screen/prepare), so each one starts with its text already found.
+ function prepareShots(images){images.reduce((chain,image)=>chain.then(()=>api('/api/screen/prepare',{method:'POST',body:JSON.stringify({image})})).catch(()=>{}),Promise.resolve())}
  async function uploadScreen(e){const files=[...(e.target.files||[])];e.target.value='';if(!files.length)return
   if(files.some(f=>!shotOk(f))){reply('Choose PNG, JPEG or WebP screenshots under 6 MB each.','请选择每张 6 MB 以内的 PNG、JPEG 或 WebP 截图。');return}
   if(files.length>SHOT_MAX){reply('Send at most '+SHOT_MAX+' screenshots at once.','一次最多发送 '+SHOT_MAX+' 张截图。');return}
   screenQueue.value=[];if(files.length===1)return oneScreen(files[0])
-  if(screenGoal.value){imageBusy.value=true;try{await runScreens(files,screenGoal.value)}finally{imageBusy.value=false;save()};return}
-  add('user',t(files.length+' screenshots, in this order: ',files.length+' 张截图，按这个顺序：')+files.map(f=>f.name).join(', '));screenAwait.value=''
-  imageBusy.value=true;try{await readScreen(await shrinkShot(files[0]),'');screenQueue.value=files.slice(1);if(screenAwait.value)reply('What do you want to do? Tap a goal or type it, and I will go through all '+files.length+' screens in order.','你想做什么？点一个目标或直接输入，我会按顺序看完这 '+files.length+' 张截图。')}
+  imageBusy.value=true
+  try{const images=[];for(const f of files)images.push(await shrinkShot(f))
+   if(screenGoal.value){prepareShots(images);await runScreens(images,screenGoal.value);return}
+   add('user',t(files.length+' screenshots, in this order: ',files.length+' 张截图，按这个顺序：')+files.map(f=>f.name).join(', '));screenAwait.value=''
+   await readScreen(images[0],'');screenQueue.value=images.slice(1);prepareShots(images.slice(1))
+   if(screenAwait.value)reply('What do you want to do? Tap a goal or type it, and I will go through all '+files.length+' screens in order.','你想做什么？点一个目标或直接输入，我会按顺序看完这 '+files.length+' 张截图。')}
   catch(err){screenQueue.value=[];reply('I could not read that screen: '+err.message,'无法识别这张截图：'+err.message)}finally{imageBusy.value=false;save()}}
  async function oneScreen(file){noteDone()
   add('user',screenGoal.value?t('Next screen for: '+screenGoal.value,'下一屏，目标：'+screenGoal.value):t('Screenshot: ','截图：')+file.name);screenAwait.value=''
   imageBusy.value=true;try{await readScreen(await shrinkShot(file),screenGoal.value)}catch(err){reply('I could not read that screen: '+err.message,'无法识别这张截图：'+err.message)}finally{imageBusy.value=false;save()}}
- async function runScreens(files,goal,first=1,total=files.length){const start=messages.value.length
-  for(const [k,file] of files.entries()){noteDone();const n=first+k;add('user',t('Screen '+n+' of '+total,'第 '+n+'/'+total+' 屏'));scroll()
-   try{await readScreen(await shrinkShot(file),goal)}catch(err){reply('I could not read screen '+n+': '+err.message,'第 '+n+' 屏无法识别：'+err.message)}}
+ async function runScreens(images,goal,first=1,total=images.length){const start=messages.value.length
+  for(const [k,image] of images.entries()){noteDone();const n=first+k;add('user',t('Screen '+n+' of '+total,'第 '+n+'/'+total+' 屏'));scroll()
+   try{await readScreen(image,goal)}catch(err){reply('I could not read screen '+n+': '+err.message,'第 '+n+' 屏无法识别：'+err.message)}}
   const shotsRead=messages.value.slice(first===1?start:Math.max(0,start-2)).filter(m=>m.shot&&m.shot.goal===goal)
   if(shotsRead.length>1)reply('All the steps for: '+goal,'全部步骤，目标：'+goal,{steps:shotsRead.map((m,i)=>({n:i+1,en:m.shot.step?.en||'No step found on this screen',zh:m.shot.step?.zh||'这一屏没有找到下一步',warn:m.shot.warn||null}))})}
  async function readScreen(image,goal){

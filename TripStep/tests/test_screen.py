@@ -155,6 +155,17 @@ class EndpointTest(unittest.TestCase):
         self.assertIn('No model key', first['error'])
         self.assertEqual((first['width'], first['height']), (390, 844))
 
+    def test_prepare_reads_the_text_ahead_once(self):
+        rows = [dict(r) for r in ROWS]
+        with patch('backend.config.settings', return_value={**CONF, 'LLM_API_KEY': ''}), \
+             patch.object(screen, 'read_text', return_value=rows) as ocr:
+            ahead = self.client.post('/api/screen/prepare', json={'image': data_url(blank())})
+            later = self.client.post('/api/screen', json={'image': data_url(blank()), 'goal': 'pay'}).json()
+        self.assertEqual(ahead.json(), {'lines': 4})
+        self.assertEqual(ocr.call_count, 1)  # the real request found the text already read
+        self.assertEqual(later['timing_ms']['ocr'] < 50, True)
+        self.assertEqual(self.client.post('/api/screen/prepare', json={'image': 'data:text/plain;base64,aGk='}).status_code, 422)
+
     def test_labels_merged_into_boxes(self):
         answer = {'screen': {'en': 'Menu', 'zh': '菜单'}, 'goals': [],
                   'step': {'action': 'tap', 'box': 3, 'en': 'Tap +', 'zh': '点+'}, 'warn': None}
