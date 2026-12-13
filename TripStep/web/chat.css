@@ -251,3 +251,9 @@ body:has(.chat-screen) #tripstep-journey-widget .journey-launch {
 body:has(#tripstep-journey-widget .journey-launch) .chat-messages {
   padding-bottom: 56px;
 }
+/* Taxi on every route list: the whole row opens Amap with the trip filled in */
+.chat-routes .taxi-option{display:flex;align-items:center;gap:12px;padding:12px 14px;text-decoration:none;color:#203651}
+.taxi-option .route-sum{gap:2px}.taxi-option b{font-size:15px}.taxi-option small{color:#4a6584;font-size:12px}
+.taxi-option-icon{display:grid;place-items:center;min-width:42px;width:42px;height:24px;color:#2674d4}
+.taxi-option-go{font-weight:800;color:#2674d4;font-size:18px}
+.chat-routes .taxi-option:hover{border-color:#b9d6f5}.chat-routes .taxi-option:focus-visible{outline:2px solid #2674d4;outline-offset:2px}
