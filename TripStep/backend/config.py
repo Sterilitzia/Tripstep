@@ -13,7 +13,8 @@ def settings():
     enabled = os.getenv('TRIPSTEP_USE_LEGACY_ENV', local.get('TRIPSTEP_USE_LEGACY_ENV') or '0') == '1'
     path = Path(legacy_path) if legacy_path else None
     legacy = dotenv_values(path) if enabled and path and path.is_file() else {}
-    values = {k: os.getenv(k) or local.get(k) or legacy.get(k) or '' for k in KEYS}
+    # strip spaces and quotes pasted along with a key (a key with a space in it fails every model call on Render)
+    values = {k: (os.getenv(k) or local.get(k) or legacy.get(k) or '').strip().strip('"\'').strip() for k in KEYS}
     values['LLM_BASE_URL'] = values['LLM_BASE_URL'] or OPENROUTER_BASE_URL
     values['LLM_MODEL'] = values['LLM_MODEL'] or DEFAULT_MODEL
     return values
