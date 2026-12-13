@@ -88,6 +88,14 @@ def parse_ocr_line(line: str) -> Optional[dict]:
 STRIP_NOTE = "\n6. 这张图是从一整张菜单照片里竖着裁下来的一条。被图片左右边缘切断、显示不完整的菜名或价格不要输出（相邻的另一条里有完整的）。"
 
 
+def error_reason(e: Exception) -> str:
+    """Short, key-free reason for logs and the error message: error type, HTTP status, provider message."""
+    status = getattr(e, "status_code", None)
+    body = getattr(e, "body", None)
+    detail = (body.get("message") if isinstance(body, dict) else None) or str(e)
+    return f"{type(e).__name__}{f' {status}' if status else ''}: {str(detail)[:160]}"
+
+
 class MenuReadError(Exception):
     """所有转写模型都失败（高峰期限流/超时），且一个菜都没读出来。"""
 
@@ -172,7 +180,7 @@ def _read_part(client, models: tuple[str, ...], image_url: str, prompt: str) -> 
                 yield item
             return
         except Exception as e:
-            print("[菜单转写失败] provider unavailable")
+            print(f"[菜单转写失败] {model}: {error_reason(e)}", flush=True)
             last_error = e
             if produced:
                 return
@@ -180,7 +188,7 @@ def _read_part(client, models: tuple[str, ...], image_url: str, prompt: str) -> 
             close = getattr(stream, "close", None)
             if close:
                 close()
-    raise MenuReadError(str(last_error))
+    raise MenuReadError(error_reason(last_error) if last_error else "no model configured")
 
 
 def ocr_menu_items(client, models: tuple[str, ...], image_url: str) -> Iterator[dict]:

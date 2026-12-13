@@ -153,8 +153,8 @@ def read_menu(data:ImageInput):
                 rows.append(item)
                 if len(rows)-sent>=6:prefetch([r['zh'] for r in rows[sent:]],conf);sent=len(rows)  # check dishes while the rest is read
                 if len(rows)>=60:partial=True;break
-    except Exception:
-        if not rows:raise HTTPException(502,'Vision unavailable. Retry or enter manually / 视觉服务不可用，请重试或手动输入')
+    except Exception as error:
+        if not rows:raise HTTPException(502,f'Vision unavailable ({str(error)[:200]}). Retry or enter manually / 视觉服务不可用，请重试或手动输入')
         partial=True
     rows=drop_fragments(rows)
     prefetch([r['zh'] for r in rows],conf)
