@@ -1,0 +1,20 @@
+# Render Blueprint: hosts TripStep at https://<name>.onrender.com (free plan, Singapore is the closest region to China).
+# Keys are asked for when the Blueprint is created (sync: false) and never stored in the repo.
+services:
+  - type: web
+    name: tripstep
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./TripStep/Dockerfile
+    dockerContext: ./TripStep
+    buildFilter:
+      paths:
+        - TripStep/**
+    envVars:
+      - key: LLM_API_KEY
+        sync: false
+      - key: AMAP_KEY
+        sync: false
+      - key: TRIPSTEP_ACCESS_CODE
+        sync: false

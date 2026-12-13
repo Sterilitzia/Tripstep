@@ -4,6 +4,8 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 from .intent import ALIASES
+from .ticket_venues import detect_attraction
+from .ticketing import TicketDetails, is_ticket_type_reply, is_tower_request, navigation_request, starts_ticket, ticket_step, travel_ticket
 
 router=APIRouter(prefix='/api/chat',tags=['conversation'])
 class ChatState(BaseModel):
@@ -33,6 +35,7 @@ class ChatState(BaseModel):
     extra_allergy:bool=False
     unsupported:bool=False
     food_search_offered:bool=False
+    ticket:TicketDetails=Field(default_factory=TicketDetails)
     venue:str|None=Field(default=None,max_length=120)
     order:dict|None=None  # the last order card, so "make it 30% sugar" can change it
     venue_en:str|None=Field(default=None,max_length=160)
@@ -123,10 +126,19 @@ def ticket_venue(text):
     m=re.search(r"\b(?:tickets?|admission|entry)\s+(?:to|for)\s+(?:the\s+)?(.+?)(?:\s+(?:tomorrow|today|tonight|this|next|on|at|for|with|please)\b|[.,!?]|$)",text,re.I)
     if not m:m=re.search(r"(?:want to (?:visit|see|go to)|visit(?:ing)?)\s+(?:the\s+)?(.+?)(?:\s+(?:tomorrow|today|tonight|this|next|on|at|for|with|please)\b|[.,!?]|$)",text,re.I)
     if not m:m=re.search(r'(?:买|订|要|想去|参观)\s*([\u4e00-\u9fffA-Za-z]{2,15}?)的?门票',text)
-    return m.group(1).strip(' ，,。') if m else None
+    name=m.group(1).strip(' ，,。') if m else None
+    if not name or len(name)>120 or re.fullmatch(r'(?:(?:今|明|后)天)?(?:上午|下午|晚上|早上|中午)?的?',name):
+        return None
+    return name
 
 def is_train(text):
-    return bool(re.search(r'\btrains?\b|high[- ]speed|\brail(?:way)?\b|bullet train|高铁|火车|动车|12306',text or '',re.I))
+    return travel_ticket(text)=='train' or bool(re.search(
+        r'12306|\btickets? (?:for|on) (?:a |the )?(?:high[- ]speed |bullet )?train\b'
+        r'|(?:高铁|火车|动车)(?:的票|怎么订|怎么买|哪里买)',text,re.I))
+
+def ticket_channel_question(text):
+    return bool(re.search(r'哪里买|在哪(?:儿|里)?买|去哪(?:儿|里)?买|怎么买|如何购票|购票渠道'
+                          r'|\b(?:where|how)\b[^.!?]{0,55}\b(?:buy|book|get|purchase|reserve)\b',text,re.I))
 
 def parse_turn(text,state):
     s=state.model_copy(deep=True);raw=text.strip();low=raw.lower().replace('’',"'");awaiting=s.awaiting
@@ -327,13 +339,27 @@ def next_field(s):
 def turn(data:Turn):
     previous=data.state
     incoming=new_request_scenario(data.text)
+    venue=detect_attraction(data.text)
+    direct_ticket=starts_ticket(data.text,venue) or (is_train(data.text) and not navigation_request(data.text))
+    if direct_ticket:
+        incoming='ticket'
+    elif (venue or previous.scenario=='ticket') and navigation_request(data.text):
+        incoming='transport'
     explicit_new=bool(re.search(r'换个|换一个|改主意|另一个|另外|重新|instead|different|new (?:task|request|topic)|switch',data.text,re.I))
     switched=bool(previous.scenario and incoming and (incoming!=previous.scenario or explicit_new or bool(re.search(r'\b(?:i want|i need|i would like|i[\x27’]d like|find me|help me (?:find|plan))\b|我想|我需要|帮我找|我要',data.text,re.I)))) or bool(previous.unsupported and incoming and incoming!='unsupported')
+    if previous.scenario=='ticket' and previous.awaiting and incoming=='ticket' and not explicit_new and is_ticket_type_reply(data.text):
+        switched=False  # A reply such as “我想要学生票” fills the current request.
     if switched:
         # Preserve durable safety preferences, but never carry a previous task's budget, time or destination.
         previous=ChatState(city=previous.city,allergies=previous.allergies,allergy_known=previous.allergy_known,
             dietary=previous.dietary,diet_known=previous.diet_known,extra_allergy=previous.extra_allergy,step_free=previous.step_free)
     state=parse_turn(data.text,previous)
+    if incoming=='ticket' and direct_ticket:
+        state.scenario='ticket'
+        if travel_ticket(data.text) or is_train(data.text):
+            state.unsupported=False
+    elif incoming=='transport' and navigation_request(data.text):
+        state.scenario='transport'
     if not state.scenario and not state.unsupported and incoming in ('food','ticket','transport') and not data.state.awaiting:
         state.scenario=incoming  # e.g. spoken "I would like to get, to the Bund": the keywords are clear once commas are ignored
     # The optional configured model classifies an otherwise unclear first request.
@@ -406,7 +432,7 @@ def turn(data:Turn):
         zh=('已更新你明确说出的条件，其他条件继续保留。可以问我店员的回复，或继续补充信息。' if changed else '我可以帮你理解店员的回复，并对照预算和饮食要求。请告诉我店员说了什么，或者提出具体问题。')
         return {'state':state.model_dump(),'ready':False,'switched':switched,'message_en':en,'message_zh':zh}
     if state.scenario=='ticket':
-        return ticket_reply(data,state,previous,switched)
+        return ticket_reply(data,state,venue,switched)
     field=next_field(state);state.awaiting=field
     if field:
         en,zh=QUESTIONS[field]
@@ -417,42 +443,84 @@ def turn(data:Turn):
         en,zh=('I have the key constraints. Review the summary, then we can find or check an actual option.','关键信息已记下。请看一下条件摘要，接下来可以查找或核对真实方案。')
     return {'state':state.model_dump(),'ready':not field,'switched':switched,'message_en':en,'message_zh':zh}
 
-def ticket_reply(data,state,previous,switched):
-    """Tickets: say what we know about the named place; ask only for what is really missing (which place)."""
-    state.awaiting=None
-    out=lambda en,zh,**extra:{'state':state.model_dump(),'ready':False,'switched':switched,'message_en':en,'message_zh':zh,'source_url':None,'source_checked':None,**extra}
-    text=data.text if previous.awaiting!='venue' else state.venue or data.text
-    if is_train(state.request) or is_train(data.text):
-        return out('Train tickets in China are sold on 12306, the official railway website and app (https://www.12306.cn/en/), and at station ticket offices. Foreign visitors book with their passport number, then bring the same passport to the station: it is checked at the gate. I cannot see live seats or buy a ticket for you.',
-                   '火车票在铁路官方的 12306 网站和 App（https://www.12306.cn/en/）或者车站售票窗口买。外国游客用护照号购票，进站时带上同一本护照，检票时要查。我看不到实时余票，也不能代买。',
-                   source_url='https://www.12306.cn/en/',source_checked='2026-12-11')
-    place=landmark(state.venue or text) or landmark(state.request)
+def ticket_reply(data,state,attraction,switched):
+    """Supplement V6.1 booking and staff cards with the known venue and official rail channel."""
+    text=data.text
+    request=state.request
+    service=travel_ticket(text) or travel_ticket(request)
+    if service=='train' or (not service and (is_train(text) or is_train(request))):
+        outcome=ticket_step(text,'train tickets',state.ticket)
+        outcome.update(
+            message_en='Train tickets in China are sold on the official 12306 website and app and at station ticket offices. Foreign visitors book with their passport and bring the same passport to the station.',
+            message_zh='可在铁路官方 12306 网站、App 或车站售票窗口购买火车票。外国游客使用护照购票，进站时请携带同一本护照。',
+            source_url='https://www.12306.cn/en/',source_checked='2026-12-11',
+            source_label_en='12306 official rail booking',source_label_zh='12306 官方铁路购票',
+        )
+    elif service=='flight':
+        outcome=ticket_step(text,request,state.ticket)
+    else:
+        outcome=attraction_ticket_reply(data,state,attraction)
+    state.awaiting=outcome.pop('awaiting',None)
+    return {'state':state.model_dump(mode='json'),'ready':False,'switched':switched,'mode':'ticket',**outcome}
+
+def attraction_ticket_reply(data,state,attraction):
+    text=data.text
+    request=state.request
+    if not attraction and state.ticket.venue:
+        attraction=detect_attraction(state.ticket.venue)
+    place=attraction
+    if not place:
+        landmark_match=landmark(text) or landmark(state.venue or request)
+        # The booking catalog's stricter aliases take precedence for catalog venues.
+        if landmark_match and not detect_attraction(landmark_match['zh']):
+            place=landmark_match
     if place:
-        state.venue,state.venue_en=place['zh'],place['en'];state.city=state.city or place['city']
-    elif not state.venue:
-        state.venue=ticket_venue(text) or ticket_venue(state.request)
-    if state.venue and not place and (not state.city or not re.search(r'[\u4e00-\u9fff]',state.venue)):
-        found=model_places(f'I want to visit {state.venue}',state,'destination')
-        if found:
-            if found.get('destination'):state.venue=found['destination'];state.venue_en=found.get('destination_en') or state.venue_en
-            if found.get('city') and not state.city:state.city=found['city']
-    if state.city and not state.city_en:state.city_en=CITY_EN.get(state.city,state.city_en)
-    if not state.venue:
-        state.awaiting='venue'
-        return out(*QUESTIONS['venue'])
-    if state.venue=='上海中心大厦':
-        return out('For Shanghai Tower, the official visitor page is https://en.shanghaitower.com/shagnhai.html. It lists the observatory and official online ticket channels. Check the available time slots for your chosen date, the final total against your CNY budget, passport acceptance and name requirements, entry time, cancellation rules and payment before buying. Official contact: +86 21 2065 6999 (https://www.shanghaitower.com/contactus.html). I cannot see live prices or availability, or buy a ticket for you.',
-                   '上海中心：官方观光页面 https://www.shanghaitower.com/shagnhai.html 列有观光厅和官方线上购票渠道。购买前请核实所选日期的场次、总价是否符合预算、外国护照及实名要求、入场时间、退改规则和支付方式。官方咨询电话：+86 21 2065 6999（https://www.shanghaitower.com/contactus.html）。我目前无法查看实时价格或余票，也不能代购。',
-                   source_url='https://en.shanghaitower.com/shagnhai.html',source_checked='2026-12-01')
-    name_en=state.venue_en or state.venue;where_en=f' is in {state.city_en or state.city}' if state.city else ''
-    shown=state.venue if re.search(r'[\u4e00-\u9fff]',state.venue) else None
-    search=shown or state.venue
-    en=(f'{name_en}'+(f' ({shown})' if shown and shown!=name_en else '')+(where_en+'.' if where_en else '.')+
-        f' To buy a ticket, search “{search}” in WeChat or Alipay and pick the place’s own official account, or buy at the ticket office when you arrive.'
-        ' Bring your passport: most attractions in China sell real-name tickets and may check it at the entrance. I cannot see live prices or buy the ticket for you.')
-    zh=(f'{state.venue}'+(f'在{state.city}。' if state.city else '。')+f'买票可以在微信或支付宝里搜“{search}”，选景点自己的官方账号；也可以到了以后在售票处买。'
-        '记得带护照，国内大多数景点是实名购票，入口可能会查。我看不到实时价格，也不能代买。')
-    return out(en,zh)
+        state.venue,state.venue_en=place['zh'],place['en']
+        state.city=place['city']
+        state.city_en=CITY_EN.get(state.city)
+    else:
+        named_venue=ticket_venue(text)
+        state.venue=named_venue or state.venue or ticket_venue(request)
+        new_name=named_venue or data.state.awaiting=='venue'
+        if new_name and state.venue and (not state.city or not re.search(r'[\u4e00-\u9fff]',state.venue)):
+            found=model_places(f'I want to visit {state.venue}',state,'destination')
+            if found:
+                state.venue=found.get('destination') or state.venue
+                state.venue_en=found.get('destination_en') or state.venue_en
+                if found.get('city'):
+                    state.city=found['city']
+                    state.city_en=CITY_EN.get(state.city) or found.get('city_en')
+    if attraction:
+        state.ticket.venue=attraction['zh']
+        return ticket_step(text,request,state.ticket,attraction)
+    if is_tower_request(text) or is_tower_request(state.venue or request):
+        url='https://www.shanghaitower.com/shagnhai.html' if data.language=='zh' else 'https://en.shanghaitower.com/shagnhai.html'
+        booking={
+            'name_en':'Top of Shanghai Observatory','name_zh':'上海之巅观光厅','url':url,
+            'link_label_en':'Official ticketing information','link_label_zh':'查看官方购票渠道',
+            'facts_en':['The official page lists online ticket channels. Bring the ID or passport used to book.',
+                        'Check available time slots, total price and cancellation rules with the provider.'],
+            'facts_zh':['官网列出线上购票渠道。实名购票时请备好身份证或护照。',
+                        '请在购票渠道核对预约时段、总价和退改规则。'],
+        }
+        return {'booking':booking,'message_en':'View the official ticketing information at '+url+'. I cannot see live prices or availability.',
+                'message_zh':'请查看官方购票渠道，具体场次和余票以购票页面为准。',
+                'source_url':url,'source_checked':'2026-12-11'}
+    if ticket_channel_question(text) or ticket_channel_question(request):
+        if not state.venue:
+            en,zh=QUESTIONS['venue']
+            return {'awaiting':'venue','message_en':en,'message_zh':zh}
+        name_en=state.venue_en or state.venue
+        city_en=state.city_en or state.city
+        where_en=f' is in {city_en}.' if city_en else '.'
+        where_zh=f'在{state.city}。' if state.city else '。'
+        return {
+            'message_en':f'{name_en}{where_en} Search for the venue’s official website or account using “{state.venue}”, then verify booking options and ID requirements.',
+            'message_zh':f'{state.venue}{where_zh}可用景点名称查找官网或官方账号，并核实购票方式和证件要求。',
+        }
+    if state.venue and not ticket_venue(request):
+        request=f'tickets for {state.venue}'
+    return ticket_step(text,request,state.ticket)
 
 class MerchantReply(BaseModel):
     text:str=Field(min_length=1,max_length=4000)

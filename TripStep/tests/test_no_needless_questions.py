@@ -114,27 +114,55 @@ class FoodWithoutCityTest(unittest.TestCase):
 
 class TicketTest(unittest.TestCase):
     def test_named_place_is_not_asked_again(self):
-        for text, venue, city in (('i want a ticket to the oriental pearl tower', '东方明珠广播电视塔', '上海'),
-                                  ('我想买故宫的门票', '故宫博物院', '北京'),
-                                  ('tickets for the terracotta army tomorrow', '秦始皇帝陵博物院（兵马俑）', '西安')):
+        for text, venue, city, awaiting in (
+            ('i want a ticket to the oriental pearl tower', '东方明珠广播电视塔', '上海', 'ticket_date'),
+            ('我想买故宫的门票', '故宫博物院', '北京', None),
+            ('tickets for the terracotta army tomorrow', '秦始皇帝陵博物院', '西安', None),
+        ):
             r = send(text)
-            self.assertEqual(r['state']['venue'], venue, text); self.assertEqual(r['state']['city'], city, text)
-            self.assertIsNone(r['state']['awaiting'], text)
-            self.assertNotIn('Tell me the venue', r['message_en']); self.assertNotIn('Before buying', r['message_en'])
-            self.assertIn(venue, r['message_zh'])
+            self.assertIn(venue, r['state']['venue'], text)
+            self.assertEqual(r['state']['city'], city, text)
+            self.assertEqual(r['state']['awaiting'], awaiting, text)
+            if awaiting is None:
+                self.assertIn(venue, r['booking']['name_zh'])
 
-    def test_no_place_asks_only_which_place(self):
-        r = send('I want to buy tickets')
-        self.assertEqual(r['state']['awaiting'], 'venue'); self.assertEqual(r['message_en'], 'Which place do you want tickets for?')
-        r = send('the oriental pearl tower', r['state'])
-        self.assertEqual(r['state']['city'], '上海'); self.assertIsNone(r['state']['awaiting'])
+    def test_ticket_channel_without_place_asks_where_then_offers_booking(self):
+        r = send('Where can I buy tickets?')
+        self.assertEqual(r['state']['awaiting'], 'venue')
+        self.assertEqual(r['message_en'], 'Which place do you want tickets for?')
+        r = send('the Forbidden City', r['state'])
+        self.assertEqual(r['state']['city'], '北京')
+        self.assertIsNone(r['state']['awaiting'])
+        self.assertEqual(r['booking']['url'], 'https://bookingticket.dpm.org.cn/')
 
-    def test_train_tickets_point_to_12306(self):
+    def test_generic_ticket_request_asks_date_then_builds_a_staff_card(self):
+        for text, language in (('I want to buy tickets', 'en'), ('我想买票', 'zh')):
+            r = send(text, language=language)
+            self.assertEqual(r['state']['awaiting'], 'ticket_date')
+            day = r['quick_replies'][1]['value']
+            r = send(day, r['state'], language)
+            self.assertEqual(r['state']['awaiting'], 'ticket_session')
+            r = send('下午', r['state'], language)
+            self.assertEqual(r['state']['awaiting'], 'ticket_category')
+            r = send('成人票', r['state'], language)
+            self.assertEqual(r['state']['awaiting'], 'ticket_document')
+            r = send('护照', r['state'], language)
+            self.assertIsNone(r['state']['awaiting'])
+            self.assertIn(day, r['ticket_card']['zh'])
+            self.assertIn('下午', r['ticket_card']['zh'])
+            self.assertIn('成人', r['ticket_card']['zh'])
+            self.assertIn('护照', r['ticket_card']['zh'])
+
+    def test_train_tickets_point_to_12306_and_trip_com(self):
         r = send('I want train tickets from Shanghai to Beijing')
-        self.assertIn('12306', r['message_en']); self.assertEqual(r['source_url'], 'https://www.12306.cn/en/')
+        self.assertIn('12306', r['message_en'])
+        self.assertEqual(r['source_url'], 'https://www.12306.cn/en/')
+        self.assertEqual(r['booking']['url'], 'https://www.trip.com/trains/china/')
 
     def test_shanghai_tower_keeps_its_official_page(self):
-        self.assertIn('shanghaitower.com', send('Shanghai Tower tickets please')['message_en'])
+        r = send('Shanghai Tower tickets please')
+        self.assertIn('shanghaitower.com', r['message_en'])
+        self.assertEqual(r['booking']['url'], 'https://en.shanghaitower.com/shagnhai.html')
 
     def test_venue_words(self):
         self.assertEqual(ticket_venue('I want a ticket to the Jade Buddha Temple tomorrow'), 'Jade Buddha Temple')

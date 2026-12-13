@@ -33,11 +33,13 @@ from .live import router as live_router
 from .chat import router as chat_router
 from .speech import router as speech_router
 from .screen import router as screen_router
+from .trip_agent import router as trip_agent_router
 app.include_router(accounts_router)
 app.include_router(live_router)
 app.include_router(chat_router)
 app.include_router(speech_router)
 app.include_router(screen_router)
+app.include_router(trip_agent_router)
 
 @app.middleware('http')
 async def timed(request:Request,call_next):
@@ -65,6 +67,10 @@ async def local_guard(request:Request,call_next):
     response.headers['Referrer-Policy']='no-referrer'
     response.headers['Cache-Control']='no-store' if request.url.path.startswith('/api') else 'no-cache'
     return response
+
+# Added last, so it runs first: on a public deployment nothing is served without the access code (backend/access.py)
+from .access import gate
+app.middleware('http')(gate)
 
 @app.exception_handler(NotFound)
 async def not_found(request,exc):return JSONResponse({'detail':str(exc)},status_code=404)

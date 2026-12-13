@@ -1,0 +1,14 @@
+.env
+.env.*
+.runtime/
+.venv/
+**/__pycache__/
+*.py[cod]
+*.db
+*.log
+tests/
+scripts/
+docs/
+evaluation/
+启动TripStep.cmd
+web/assets/satoshi.woff2
