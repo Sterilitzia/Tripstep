@@ -257,3 +257,8 @@ body:has(#tripstep-journey-widget .journey-launch) .chat-messages {
 .taxi-option-icon{display:grid;place-items:center;min-width:42px;width:42px;height:24px;color:#2674d4}
 .taxi-option-go{font-weight:800;color:#2674d4;font-size:18px}
 .chat-routes .taxi-option:hover{border-color:#b9d6f5}.chat-routes .taxi-option:focus-visible{outline:2px solid #2674d4;outline-offset:2px}
+
+/* Several screenshots at once: one numbered list of the steps */
+.shot-steps{margin:8px 0 0;padding-left:22px;display:flex;flex-direction:column;gap:8px}
+.shot-steps li{padding-left:2px}.shot-steps li span{display:block;font-weight:600}
+.shot-steps small{display:block;margin-top:3px;color:#b54708;font-size:12px}
