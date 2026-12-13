@@ -220,3 +220,18 @@ class RealOcrTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ScreenStripsTest(unittest.TestCase):
+    def test_every_row_belongs_to_exactly_one_strip_away_from_its_edges(self):
+        from backend.screen import BAND, BAND_OVERLAP, _bands
+        for height in (300, BAND, BAND + 1, 1500, 2348, 2800, 5000):
+            strips = _bands(height)
+            self.assertEqual(strips[0][1], 0)
+            self.assertEqual(strips[-1][2], height)
+            for (top, keep_from, keep_to), nxt in zip(strips, strips[1:] + [None]):
+                self.assertTrue(top + BAND <= max(height, BAND))  # every strip is exactly BAND tall
+                if nxt:
+                    self.assertEqual(keep_to, nxt[1])  # no gap, no double
+                    self.assertGreaterEqual(top + BAND - keep_to, BAND_OVERLAP // 2)  # a kept line is never cut by this strip's edge
+                    self.assertGreaterEqual(keep_to - nxt[0], BAND_OVERLAP // 2)

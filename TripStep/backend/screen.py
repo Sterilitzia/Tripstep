@@ -42,7 +42,8 @@ def ocr_engine():
             from rapidocr import RapidOCR
             # Measured on a 1206×2622 screenshot: all 16 threads 2.6 s, 8 threads 1.8 s (too many threads fight), and
             # screenshots are never upside down, so the text-direction check is skipped (1.7 s, same text).
-            threads = max(2, min(8, (os.cpu_count() or 4) // 2))
+            # TRIPSTEP_OCR_THREADS on small hosts (Render's free plan has a tenth of a CPU, so more threads only add memory)
+            threads = int(os.getenv('TRIPSTEP_OCR_THREADS') or 0) or max(2, min(8, (os.cpu_count() or 4) // 2))
             _engine = RapidOCR(params={'Global.log_level': 'warning', 'Global.use_cls': False,
                                        'EngineConfig.onnxruntime.intra_op_num_threads': threads})
         return _engine
@@ -68,20 +69,59 @@ def decode(image_url):
         return None, None
 
 
+BAND = 800          # the screen is read in strips this tall (px at OCR_WIDTH): a whole 1080×2350 screenshot needs ~460 MB
+BAND_OVERLAP = 160  # extra rows shared by neighbouring strips, so a line cut by one strip is whole in the other
+
+
+def _bands(height):
+    """(top, keep_from, keep_to) for each strip, every strip exactly BAND tall (the last one ends at the bottom), because the
+    OCR model holds on to extra memory for every new input size. A line belongs to the strip whose keep range holds its centre."""
+    if height <= BAND:
+        return [(0, 0, height)]
+    tops = list(range(0, height - BAND, BAND - BAND_OVERLAP)) + [height - BAND]
+    out = []
+    for i, top in enumerate(tops):
+        keep_from = 0 if i == 0 else (tops[i - 1] + BAND + top) // 2      # middle of the overlap with the strip above
+        keep_to = height if i == len(tops) - 1 else (top + BAND + tops[i + 1]) // 2
+        out.append((top, keep_from, keep_to))
+    return out
+
+
+def _release_memory():
+    """Hand freed OCR buffers back to the system (glibc keeps them otherwise; Render's free plan has 512 MB)."""
+    try:
+        import ctypes
+        ctypes.CDLL('libc.so.6').malloc_trim(0)
+    except Exception:
+        pass
+
+
 def read_text(img):
     """Every line of text on the screen: [{id, text, box:[x0,y0,x1,y1] as fractions of width/height}], top to bottom."""
-    scale = min(1.0, OCR_WIDTH / img.width)
-    small = img.resize((round(img.width * scale), round(img.height * scale)), Image.LANCZOS) if scale < 1 else img
+    # always exactly OCR_WIDTH wide (small screenshots are scaled up), so every strip has the same size
+    scale = OCR_WIDTH / img.width
+    small = img.resize((OCR_WIDTH, round(img.height * scale)), Image.LANCZOS) if img.width != OCR_WIDTH else img
     import numpy as np
     from .timing import span
+    pixels = np.asarray(small)
+    if small.height < BAND:  # pad short images with white to the strip size
+        pixels = np.vstack([pixels, np.full((BAND - small.height, small.width, 3), 255, np.uint8)])
+    found = []
     with span('ocr'):
-        result = ocr_engine()(np.asarray(small))
+        for top, keep_from, keep_to in _bands(small.height):
+            result = ocr_engine()(np.ascontiguousarray(pixels[top:top + BAND]))
+            for pts, text, score in zip(result.boxes if result.boxes is not None else [], result.txts or [], result.scores or []):
+                ys = [float(p[1]) + top for p in pts]
+                if keep_from <= (min(ys) + max(ys)) / 2 < keep_to:
+                    found.append(([float(p[0]) for p in pts], ys, text, score))
+            del result
+    del pixels
+    _release_memory()
     rows = []
-    for pts, text, score in zip(result.boxes if result.boxes is not None else [], result.txts or [], result.scores or []):
+    for xs, ys, text, score in found:
         text = str(text).strip()
         if not text or float(score) < MIN_SCORE:
             continue
-        xs, ys = [float(p[0]) for p in pts], [float(p[1]) for p in pts]
         box = [min(xs) / small.width, min(ys) / small.height, max(xs) / small.width, max(ys) / small.height]
         if box[3] < STATUS_BAR * small.width / small.height and not _HAN.search(text):
             continue  # phone status bar: time, battery, signal

@@ -1,7 +1,9 @@
 # Hosted TripStep (Render, or any Docker host). Keys come from the host's environment settings, never from a file.
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    TRIPSTEP_CACHE_DIR=/app/.runtime/cache
+    TRIPSTEP_CACHE_DIR=/app/.runtime/cache \
+    MALLOC_ARENA_MAX=2 TRIPSTEP_OCR_THREADS=2
+# MALLOC_ARENA_MAX and 2 OCR threads keep a screenshot request well under the free plan's 512 MB (see backend/screen.py)
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install -r requirements.txt
